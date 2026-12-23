@@ -1,0 +1,5 @@
+﻿*.bak
+*.stl
+~$*.xlsx
+.DS_Store
+Thumbs.db
