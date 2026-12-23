@@ -5,7 +5,7 @@
 //  F6 = rendu, F7 = export STL
 // =====================================================================
 /* [Affichage] */
-part = "brides"; // [assemblage, base, corps, halo, couvercle, brides]
+part = "assemblage"; // [assemblage, base, corps, halo, couvercle, brides]
 coupe = false;       // ouvre un quart pour voir l'interieur
 
 /* [Forme] */
