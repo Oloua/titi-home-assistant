@@ -1,0 +1,31 @@
+# Titi - Commandes Auto-Sync Git (Windows PowerShell)
+# Dossier cible : C:\Users\AngeOlou\Projects\titi-home-assistant
+
+# 1. Créer le script auto-sync.ps1 (avec journal d'erreurs sync-error.log)
+mkdir scripts -Force
+@'
+Set-Location "C:\Users\AngeOlou\Projects\titi-home-assistant"
+while ($true) {
+  Start-Sleep -Seconds 30
+  if (git status --porcelain) {
+    git add -A
+    git commit -m "auto-sync $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Out-Null
+    git push 2>> sync-error.log
+  }
+}
+'@ | Out-File -Encoding utf8 scripts\auto-sync.ps1
+
+# 2. Ajouter sync-error.log au .gitignore (si pas déjà présent)
+Add-Content -Path .gitignore -Value "sync-error.log"
+
+# 3. Lancer en arrière-plan (fenêtre cachée)
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File "C:\Users\AngeOlou\Projects\titi-home-assistant\scripts\auto-sync.ps1"'
+
+# 4. Vérifier si le processus tourne
+Get-Process powershell | Where-Object { $_.MainWindowTitle -eq "" }
+
+# 5. Voir les dernières erreurs de push (si besoin)
+Get-Content sync-error.log -Tail 20
+
+# 6. Arrêter la tâche de fond proprement
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe' AND CommandLine LIKE '%auto-sync.ps1%'" | Invoke-CimMethod -MethodName Terminate
