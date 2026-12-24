@@ -5,7 +5,7 @@
 //  F6 = rendu, F7 = export STL
 // =====================================================================
 /* [Affichage] */
-part = "assemblage"; // [assemblage, base, corps, halo, couvercle, brides]
+part = "assemblage"; // [assemblage, base, corps, halo, couvercle, brides, patins]
 coupe = false;       // ouvre un quart pour voir l'interieur
 
 /* [Forme] */
@@ -23,8 +23,10 @@ spk_z  = 26;
 mic_l  = 86;
 mic_w  = 35;
 mic_gap = 3;
-dg_l = 60;
+dg_l = 75;     // longueur du dongle Zigbee, sans l antenne
 dg_w = 26;
+ant_d = 11;    // passage de l antenne du dongle (arriere)
+ant_z = 9;     // hauteur de son axe dans le corps
 xiao_l = 21;
 xiao_w = 17.8;
 
@@ -123,7 +125,7 @@ module cradle(w, l) {
     translate([0, -l/2]) square([10, 8], center=true);
   }
 }
-dg_pos = [24, 12];  xiao_pos = [-14, 22];
+dg_pos = [24, 53 - dg_l/2];  xiao_pos = [-14, 22];
 module corps() {
   difference() {
     union() {
@@ -144,6 +146,9 @@ module corps() {
       translate([dg_pos[0]+s*(dg_w/2+3.2)-1, dg_pos[1]+dy-2.25, -1]) cube([2,4.5,5]);
     for (s=[-1,1])
       translate([xiao_pos[0]+s*(xiao_w/2+3.2)-1, xiao_pos[1]-2.25, -1]) cube([2,4.5,5]);
+    // sortie arriere de l'antenne Zigbee (trou oblong pour la tolerance)
+    hull() for (z=[ant_z-1, ant_z+2])
+      translate([dg_pos[0], 50, z]) rotate([-90,0,0]) cylinder(d=ant_d, h=30);
     // ouies verticales du haut-parleur, au creux des cannelures
     for (i=[-4:4]) rotate(270+i*360/nflute)
       translate([Ro-8, -1.2, 8+abs(i)*2.5]) cube([12, 2.4, 36-abs(i)*5]);
@@ -196,6 +201,9 @@ module bride() {
 }
 module brides() { for (x=[-6,6]) translate([x,0,0]) bride(); }
 
+// ----------------------------------------------- patins TPU (x4, sous la base)
+module patins() { for (x=[0,14], y=[0,14]) translate([x,y,0]) cylinder(d=10.8, h=3); }
+
 // ------------------------------------------------------------ assemblage
 z_body = base_h;
 z_top  = base_h + body_h;
@@ -216,10 +224,11 @@ module composants() {
 module assemblage() {
   difference() {
     union() {
-      color("#9a6a42") render(convexity=10) base();
-      color("#2f3033") translate([0,0,z_body]) render(convexity=10) corps();
-      color("#ffbe55") translate([0,0,z_top-engage]) render(convexity=10) halo();
-      color("#9a6a42") translate([0,0,z_lid+lid_t]) rotate([180,0,0]) render(convexity=10) couvercle();
+      color("#1f4e9c") render(convexity=10) base();
+      color("#222222") for (a=[45:90:315]) rotate(a) translate([54,0,-2.2]) cylinder(d=10.8, h=3);
+      color("#eeeeea") translate([0,0,z_body]) render(convexity=10) corps();
+      color("#ffd58a") translate([0,0,z_top-engage]) render(convexity=10) halo();
+      color("#1f4e9c") translate([0,0,z_lid+lid_t]) rotate([180,0,0]) render(convexity=10) couvercle();
     }
     if (coupe) rotate(-75) translate([0,0,-5]) cube([D, D, 200]);
   }
@@ -234,4 +243,6 @@ else if (part=="corps")     corps();
 else if (part=="halo")      halo();
 else if (part=="couvercle") couvercle();
 else if (part=="brides")    brides();
+else if (part=="patins")    patins();
 else                        assemblage();
+    
