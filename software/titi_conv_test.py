@@ -22,6 +22,8 @@ except ImportError:
 
 from voix import est_le_proprietaire
 
+import cerveau
+
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
 INPUT_DEVICE = int(os.environ["TITI_MIC"]) if os.environ.get("TITI_MIC") else None  # index du micro
@@ -71,6 +73,17 @@ SYSTEM_PROMPT += (
     " Ne répète jamais une phrase que tu as déjà dite et ne recopie pas celle d'Ange. "
     "Si Ange demande 'et la tienne ?', parle de ta journée à toi, à veiller sur "
     "l'appartement, puis rebondis avec une question nouvelle et précise."
+)
+
+SYSTEM_PROMPT += (
+    " Important : tu n'as aucun capteur et tu ne commandes aucun appareil pour l'instant. "
+    "Ne parle pas des portes ni des lumières. Ne dis jamais que tu fais ou as fait "
+    "une action ; si on te la demande, réponds que tu ne sais pas encore le faire."
+)
+
+SYSTEM_PROMPT += (
+    " Tu as maintenant une mémoire et, quand des résultats internet te sont fournis, "
+    "un accès à internet : utilise-les. N'invente jamais un souvenir."
 )
 
 print("1/3 Chargement openWakeWord...")
@@ -245,14 +258,24 @@ def transcribe_whisper(audio: np.ndarray) -> str:
 
 
 def stream_llm_and_speak(user_text: str):
+    reponse = cerveau.commande(user_text)
+    if reponse is None:
+        return repondre_avec_llm(user_text)
+    listening_enabled.clear()
+    speak_sentence(reponse)
+    clear_queue()
+    listening_enabled.set()
+
+
+def repondre_avec_llm(user_text: str):
     context_msg = (
         f"Heure actuelle: {datetime.now().strftime('%H:%M')}. "
-        f"État maison: {json.dumps(HOME_STATE, ensure_ascii=False)}."
+        ""
     )
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend(history[-8:])
-    messages.append({"role": "system", "content": context_msg})
-    messages.append({"role": "user", "content": user_text})
+    messages.append({"role": "user", "content": context_msg + cerveau.contexte(user_text)
+                     + "\n\nAnge dit : " + user_text})
 
     listening_enabled.clear()
     clear_queue()
