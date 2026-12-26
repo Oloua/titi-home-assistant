@@ -24,6 +24,8 @@ from voix import est_le_proprietaire
 
 import cerveau
 
+import reveil
+
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
 INPUT_DEVICE = int(os.environ["TITI_MIC"]) if os.environ.get("TITI_MIC") else None  # index du micro
@@ -84,6 +86,21 @@ SYSTEM_PROMPT += (
 SYSTEM_PROMPT += (
     " Tu as maintenant une mémoire et, quand des résultats internet te sont fournis, "
     "un accès à internet : utilise-les. N'invente jamais un souvenir."
+)
+
+SYSTEM_PROMPT = (
+    "Tu es Titi, le compagnon vocal d'Ange. Tu tournes pour l'instant sur son ordinateur. "
+    "Tu parles un français naturel et correct, en une ou deux phrases courtes, sans emojis. "
+    "Tu tutoies Ange. Réponds d'abord précisément à ce qu'il vient de dire, puis, seulement "
+    "si c'est utile, pose une question nouvelle. Ne répète jamais une phrase déjà dite. "
+    "La reconnaissance vocale fait des erreurs : devine le sens le plus probable. "
+    "Tu ne commandes aucun appareil et tu n'inventes ni événement ni souvenir. "
+    "Utilise la mémoire et les résultats internet quand on te les fournit. "
+    "Exemples de ton, à ne pas recopier mot pour mot. "
+    "Ange : Super, et la tienne ? Titi : Tranquille, j'attendais ton retour. "
+    "C'était quoi le meilleur moment ? "
+    "Ange : Où est-ce que tu es ? Titi : Dans ton ordinateur, en attendant mon boîtier. "
+    "Ange : J'ai pas envie de parler. Titi : Pas de souci, je reste là."
 )
 
 print("1/3 Chargement openWakeWord...")
@@ -400,7 +417,7 @@ def run_dialogue_loop(opening_line: str | None = None):
         last_activity = time.monotonic()
 
     oww_model.reset()
-    print("   [En veille : dis 'hey Jarvis' ou tape 'porte']")
+    print("   [En veille : dis 'Hé Titi' ou tape 'porte']")
 
 
 def console_triggers():
@@ -426,7 +443,7 @@ def main():
     warm_up_llm()
     threading.Thread(target=console_triggers, daemon=True).start()
     print("\nTiti conversationnel prêt.")
-    print("- Dis 'hey_jarvis' pour parler")
+    print("- Dis 'Hé Titi' pour parler")
     print("- Ou tape 'porte' + Entrée pour simuler ton arrivée à l'appartement\n")
 
     try:
@@ -451,10 +468,13 @@ def main():
                     chunk = audio_q.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                score = oww_model.predict(chunk).get(WAKE_WORD_MODEL, 0.0)
-                if score >= WAKE_THRESHOLD:
-                    print(f"\n>>> Réveil ({score:.2f})")
+                phrase = reveil.ecouter(chunk)
+                if phrase is None:
+                    continue
+                if reveil.contient_titi(phrase) and est_le_proprietaire(phrase):
+                    print("\n>>> Réveil : Titi")
                     run_dialogue_loop(None)
+                    reveil.vider()
     except KeyboardInterrupt:
         stop_event.set()
         print("\nArrêt propre de Titi.")
