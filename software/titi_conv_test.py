@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import queue
 import re
 import threading
@@ -14,17 +15,20 @@ import requests
 import sounddevice as sd
 from faster_whisper import WhisperModel
 from openwakeword.model import Model as WakeWordModel
-from piper_tts import PiperVoice
+try:
+    from piper import PiperVoice  # paquet pip "piper-tts" (Raspberry Pi / Linux)
+except ImportError:
+    from piper_tts import PiperVoice
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
-INPUT_DEVICE = None  # Mets par ex. 1 ou 12 si le micro par défaut pose souci
+INPUT_DEVICE = int(os.environ["TITI_MIC"]) if os.environ.get("TITI_MIC") else None  # index du micro
 WAKE_WORD_MODEL = "hey_jarvis"
 WAKE_THRESHOLD = 0.45
 
-WHISPER_SIZE = "small"  # "base" si trop lent sur CPU
-OLLAMA_URL = "http://localhost:11434/api/chat"
-OLLAMA_MODEL = "qwen2.5:7b"
+WHISPER_SIZE = os.environ.get("TITI_WHISPER", "base")  # "tiny" sur Pi 5, "small" si mal compris
+OLLAMA_URL = os.environ.get("TITI_OLLAMA_URL", "http://localhost:11434/api/chat")
+OLLAMA_MODEL = os.environ.get("TITI_MODEL", "qwen2.5:3b")
 
 PIPER_VOICE_PATH = Path(__file__).parent / "voices" / "fr_FR-siwis-medium.onnx"
 
@@ -212,8 +216,9 @@ def stream_llm_and_speak(user_text: str):
         f"Heure actuelle: {datetime.now().strftime('%H:%M')}. "
         f"État maison: {json.dumps(HOME_STATE, ensure_ascii=False)}."
     )
-    messages = [{"role": "system", "content": SYSTEM_PROMPT + " " + context_msg}]
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend(history[-8:])
+    messages.append({"role": "system", "content": context_msg})
     messages.append({"role": "user", "content": user_text})
 
     listening_enabled.clear()
@@ -252,7 +257,16 @@ def stream_llm_and_speak(user_text: str):
             if not line:
                 continue
             data = json.loads(line.decode("utf-8"))
+            if data.get("done") and data.get("eval_duration"):
+                print(f"   [debug] ollama : chargement {data.get('load_duration', 0) / 1e9:.1f}s, "
+                      f"lecture {data.get('prompt_eval_duration', 0) / 1e9:.1f}s, "
+                      f"{data.get('eval_count', 0) / (data['eval_duration'] / 1e9):.0f} tokens/s")
             buffer += data.get("message", {}).get("content", "")
+            if not full_reply:  # 1er morceau : on parle dès la première virgule
+                first = re.match(r"(.{12,}?[,;:])\s+", buffer)
+                if first:
+                    say(first.group(1))
+                    buffer = buffer[first.end():]
             parts = sentence_split.split(buffer)
             if len(parts) > 1:
                 for sent in parts[:-1]:
@@ -282,7 +296,13 @@ def warm_up_llm():
     try:
         requests.post(
             OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "messages": [], "keep_alive": KEEP_ALIVE},
+            json={
+                "model": OLLAMA_MODEL,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}],
+                "stream": False,
+                "keep_alive": KEEP_ALIVE,
+                "options": {"num_predict": 1},
+            },
             timeout=180,
         ).raise_for_status()
     except Exception as e:
