@@ -3,3 +3,6 @@
 ~$*.xlsx
 .DS_Store
 Thumbs.db
+
+.venv/
+software/voices/
