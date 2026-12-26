@@ -1,4 +1,4 @@
-ï»¿import os
+import os
 import queue
 import tempfile
 import wave
@@ -8,7 +8,7 @@ import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 from openwakeword.model import Model as WakeWordModel
-from piper import PiperVoice
+from piper_tts import PiperVoice
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
@@ -51,7 +51,7 @@ def speak(text: str):
             os.remove(wav_path)
 
 def record_command(duration: float = RECORD_SECONDS) -> np.ndarray:
-    print(f"   [Ã‰coute {duration:.1f}s...]")
+    print(f"   [Écoute {duration:.1f}s...]")
     audio = sd.rec(int(duration * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32")
     sd.wait()
     return audio.flatten()
@@ -67,8 +67,8 @@ def handle_command(text: str) -> str:
     if "heure" in low:
         from datetime import datetime
         return f"Il est {datetime.now().strftime('%H heures %M')}."
-    if "lumiÃ¨re" in low or "allume" in low:
-        return "D'accord, je simule l'allumage de la lumiÃ¨re."
+    if "lumière" in low or "allume" in low:
+        return "D'accord, je simule l'allumage de la lumière."
     return f"J'ai compris : {text}"
 
 def main():
@@ -79,7 +79,7 @@ def main():
             print(status)
         audio_q.put((indata[:, 0] * 32767).astype(np.int16))
 
-    print(f"\nTiti prÃªt. Dis '{wake_key}' (Ctrl+C pour quitter).\n")
+    print(f"\nTiti prêt. Dis '{wake_key}' (Ctrl+C pour quitter).\n")
     with sd.InputStream(
         samplerate=SAMPLE_RATE,
         channels=1,
@@ -91,7 +91,7 @@ def main():
             chunk = audio_q.get()
             score = oww_model.predict(chunk).get(wake_key, 0.0)
             if score >= WAKE_THRESHOLD:
-                print(f"\n>>> RÃ©veil ({score:.2f})")
+                print(f"\n>>> Réveil ({score:.2f})")
                 speak("Oui ?")
                 while not audio_q.empty():
                     audio_q.get_nowait()
