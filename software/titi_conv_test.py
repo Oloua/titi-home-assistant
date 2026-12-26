@@ -186,7 +186,7 @@ def stream_llm_and_speak(user_text: str):
                 "model": OLLAMA_MODEL,
                 "messages": messages,
                 "stream": True,
-                "options": {"temperature": 0.7, "num_predict": 140},
+                "options": {"temperature": 0.7, "num_predict": 70},
             },
             stream=True,
             timeout=60,
