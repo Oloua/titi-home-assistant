@@ -18,6 +18,7 @@ from piper_tts import PiperVoice
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
+INPUT_DEVICE = None  # Mets par ex. 1 ou 12 si le micro par défaut pose souci
 WAKE_WORD_MODEL = "hey_jarvis"
 WAKE_THRESHOLD = 0.45
 
@@ -28,7 +29,7 @@ OLLAMA_MODEL = "qwen2.5:7b"
 PIPER_VOICE_PATH = Path(__file__).parent / "voices" / "fr_FR-siwis-medium.onnx"
 
 MAX_LISTEN_SECONDS = 8.0
-SILENCE_DURATION = 0.9
+SILENCE_DURATION = 1.0
 SPEECH_RMS_THRESHOLD = 0.005
 FOLLOWUP_TURNS = 3
 
@@ -64,7 +65,15 @@ else:
 audio_q: queue.Queue[np.ndarray] = queue.Queue()
 listening_enabled = threading.Event()
 listening_enabled.set()
+stop_event = threading.Event()
 history: list[dict] = []
+
+HALLUCINATIONS = (
+    "amara.org",
+    "sous-titres",
+    "merci d'avoir regardé",
+    "sous-titrage",
+)
 
 
 def clear_queue():
@@ -104,13 +113,6 @@ def speak_sentence(text: str):
             os.remove(wav_path)
 
 
-HALLUCINATIONS = (
-    "amara.org",
-    "sous-titres",
-    "merci d'avoir regardé",
-    "sous-titrage",
-)
-
 def record_until_silence() -> np.ndarray:
     print("   [Je t'écoute...]")
     chunks, speech_chunks = [], 0
@@ -119,7 +121,7 @@ def record_until_silence() -> np.ndarray:
     t_start = time.monotonic()
 
     clear_queue()
-    while time.monotonic() - t_start < MAX_LISTEN_SECONDS:
+    while not stop_event.is_set() and (time.monotonic() - t_start < MAX_LISTEN_SECONDS):
         try:
             chunk_i16 = audio_q.get(timeout=0.25)
         except queue.Empty:
@@ -138,9 +140,10 @@ def record_until_silence() -> np.ndarray:
             elif time.monotonic() - silence_start >= SILENCE_DURATION:
                 break
 
-    if speech_chunks < 3 or not chunks:
+    if speech_chunks < 1 or not chunks:
         return np.array([], dtype=np.float32)
     return np.concatenate(chunks)
+
 
 def transcribe(audio: np.ndarray) -> str:
     if audio.size < SAMPLE_RATE * 0.45:
@@ -237,6 +240,8 @@ def run_dialogue_loop(opening_line: str | None = None):
     listening_enabled.set()
 
     for _ in range(FOLLOWUP_TURNS):
+        if stop_event.is_set():
+            break
         audio = record_until_silence()
         user_text = transcribe(audio)
         print(f"   [Toi]  : {user_text or '(silence)'}")
@@ -252,8 +257,11 @@ def run_dialogue_loop(opening_line: str | None = None):
 
 
 def console_triggers():
-    while True:
-        cmd = input().strip().lower()
+    while not stop_event.is_set():
+        try:
+            cmd = input().strip().lower()
+        except (EOFError, OSError):
+            return
         if cmd in ("porte", "entree", "arrivee"):
             print("\n>>> Événement : porte ouverte / présence détectée")
             run_dialogue_loop("Salut Ange, ta journée a été ?")
@@ -274,25 +282,30 @@ def main():
     print("- Dis 'hey_jarvis' pour parler")
     print("- Ou tape 'porte' + Entrée pour simuler ton arrivée à l'appartement\n")
 
-    with sd.InputStream(
-        samplerate=SAMPLE_RATE,
-        channels=1,
-        dtype="float32",
-        blocksize=BLOCK_SIZE,
-        callback=audio_callback,
-    ):
-        while True:
-            if not listening_enabled.is_set():
-                time.sleep(0.05)
-                continue
-            try:
-                chunk = audio_q.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            score = oww_model.predict(chunk).get(WAKE_WORD_MODEL, 0.0)
-            if score >= WAKE_THRESHOLD:
-                print(f"\n>>> Réveil ({score:.2f})")
-                run_dialogue_loop(None)
+    try:
+        with sd.InputStream(
+            device=INPUT_DEVICE,
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=BLOCK_SIZE,
+            callback=audio_callback,
+        ):
+            while not stop_event.is_set():
+                if not listening_enabled.is_set():
+                    time.sleep(0.05)
+                    continue
+                try:
+                    chunk = audio_q.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                score = oww_model.predict(chunk).get(WAKE_WORD_MODEL, 0.0)
+                if score >= WAKE_THRESHOLD:
+                    print(f"\n>>> Réveil ({score:.2f})")
+                    run_dialogue_loop(None)
+    except KeyboardInterrupt:
+        stop_event.set()
+        print("\nArrêt propre de Titi.")
 
 
 if __name__ == "__main__":
