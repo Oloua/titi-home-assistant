@@ -1,11 +1,11 @@
+import io
 import json
-import os
 import queue
 import re
-import tempfile
 import threading
 import time
 import wave
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -28,10 +28,11 @@ OLLAMA_MODEL = "qwen2.5:7b"
 
 PIPER_VOICE_PATH = Path(__file__).parent / "voices" / "fr_FR-siwis-medium.onnx"
 
-MAX_LISTEN_SECONDS = 8.0
-SILENCE_DURATION = 1.0
+MAX_LISTEN_SECONDS = 12.0  # durée max d'une phrase, comptée à partir du début de la parole
+SILENCE_DURATION = 0.7     # silence qui marque la fin de ta phrase (remonte si Titi te coupe)
 SPEECH_RMS_THRESHOLD = 0.005
-FOLLOWUP_TURNS = 3
+IDLE_TIMEOUT = 30.0        # secondes sans parole avant de repasser en veille
+KEEP_ALIVE = "30m"         # garde le modèle Ollama en mémoire
 
 HOME_STATE = {
     "resident": "Ange",
@@ -46,7 +47,10 @@ SYSTEM_PROMPT = (
     "Tu parles en français oral fluide, sans emojis, sans listes ni markdown. "
     "Tes réponses font en général 1 à 3 phrases courtes pour garder un vrai dialogue. "
     "Tu connais l'état de la maison fourni dans le contexte et tu peux rassurer sur la journée "
-    "de l'appartement sans inventer d'événements."
+    "de l'appartement sans inventer d'événements. "
+    "Tu parles directement à Ange : tutoie Ange, jamais de troisième personne. "
+    "Tu n'as accès ni aux actualités, ni à la météo, ni à internet : "
+    "si on te le demande, dis-le simplement."
 )
 
 print("1/3 Chargement openWakeWord...")
@@ -92,6 +96,17 @@ def play_beep(freq: float = 740.0, duration: float = 0.09):
     sd.wait()
 
 
+def synthesize(text: str):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        piper_voice.synthesize_wav(text, wf)
+    buf.seek(0)
+    with wave.open(buf, "rb") as wf:
+        sr = wf.getframerate()
+        audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+    return audio, sr
+
+
 def speak_sentence(text: str):
     text = text.strip()
     if not text:
@@ -99,55 +114,69 @@ def speak_sentence(text: str):
     print(f"[Titi] : {text}")
     if piper_voice is None:
         return
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-        wav_path = tmp.name
     try:
-        with wave.open(wav_path, "wb") as wf:
-            piper_voice.synthesize_wav(text, wf)
-        with wave.open(wav_path, "rb") as wf:
-            sr = wf.getframerate()
-            audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+        audio, sr = synthesize(text)
         sd.play(audio, sr)
         sd.wait()
-    finally:
-        if os.path.exists(wav_path):
-            os.remove(wav_path)
+    except Exception as e:
+        print(f"   [erreur audio] {e}")
 
 
-def record_until_silence() -> np.ndarray:
+def speech_worker(sentences: queue.Queue):
+    """Parle pendant que le modèle continue d'écrire la suite."""
+    while True:
+        sentence = sentences.get()
+        if sentence is None:
+            return
+        speak_sentence(sentence)
+
+
+def record_until_silence(wait_seconds: float) -> np.ndarray:
+    """Attend la parole (au plus wait_seconds), puis enregistre jusqu'au silence."""
     print("   [Je t'écoute...]")
+    pre_roll = deque(maxlen=6)  # ~0,5 s gardées avant le début de la parole
     chunks, speech_chunks = [], 0
-    max_rms = 0.0
-    started_speaking = False
+    speech_start = None
     silence_start = None
-    t_start = time.monotonic()
 
-    time.sleep(0.3)  # laisse mourir la fin de la voix de Titi (latence Bluetooth)
+    time.sleep(0.2)  # laisse mourir la fin de la voix de Titi
     clear_queue()
     t_start = time.monotonic()
-    while not stop_event.is_set() and (time.monotonic() - t_start < MAX_LISTEN_SECONDS):
+    while not stop_event.is_set():
+        now = time.monotonic()
+        if speech_start is None and now - t_start >= wait_seconds:
+            break
+        if speech_start is not None and now - speech_start >= MAX_LISTEN_SECONDS:
+            break
         try:
             chunk_i16 = audio_q.get(timeout=0.25)
         except queue.Empty:
             continue
         chunk_f32 = chunk_i16.astype(np.float32) / 32767.0
+        loud = float(np.sqrt(np.mean(chunk_f32 ** 2))) >= SPEECH_RMS_THRESHOLD
+
+        if speech_start is None:
+            pre_roll.append(chunk_f32)
+            if loud:
+                speech_start = time.monotonic()
+                chunks = list(pre_roll)
+                speech_chunks = 1
+            continue
+
         chunks.append(chunk_f32)
-        rms = float(np.sqrt(np.mean(chunk_f32 ** 2)))
-
-        max_rms = max(max_rms, rms)
-
-        if rms >= SPEECH_RMS_THRESHOLD:
-            started_speaking = True
+        if loud:
             speech_chunks += 1
             silence_start = None
-        elif speech_chunks >= 4:  # un simple clic ne doit pas couper l'écoute
-            if silence_start is None:
-                silence_start = time.monotonic()
-            elif time.monotonic() - silence_start >= SILENCE_DURATION:
+        elif silence_start is None:
+            silence_start = time.monotonic()
+        elif time.monotonic() - silence_start >= SILENCE_DURATION:
+            if speech_chunks >= 4:
                 break
+            # simple clic ou bruit bref : on l'oublie et on continue d'attendre
+            chunks, speech_chunks = [], 0
+            speech_start = silence_start = None
+            pre_roll.clear()
 
-    print(f"   [debug] durée={len(chunks) * BLOCK_SIZE / SAMPLE_RATE:.1f}s "
-          f"blocs_parole={speech_chunks} rms_max={max_rms:.4f}")
     if speech_chunks < 4:
         return np.array([], dtype=np.float32)
     return np.concatenate(chunks)
@@ -162,7 +191,7 @@ def transcribe(audio: np.ndarray) -> str:
     segments, _ = whisper_model.transcribe(
         audio,
         language="fr",
-        beam_size=3,
+        beam_size=1,
         vad_filter=True,
         condition_on_previous_text=False,
         no_speech_threshold=0.6,
@@ -193,6 +222,16 @@ def stream_llm_and_speak(user_text: str):
     full_reply = []
     buffer = ""
     sentence_split = re.compile(r"(?<=[.!?…])\s+")
+    sentences: queue.Queue = queue.Queue()
+    speaker = threading.Thread(target=speech_worker, args=(sentences,), daemon=True)
+    speaker.start()
+    t0 = time.monotonic()
+
+    def say(sentence: str):
+        if not full_reply:
+            print(f"   [debug] 1re phrase en {time.monotonic() - t0:.1f}s")
+        full_reply.append(sentence)
+        sentences.put(sentence)
 
     try:
         resp = requests.post(
@@ -201,7 +240,8 @@ def stream_llm_and_speak(user_text: str):
                 "model": OLLAMA_MODEL,
                 "messages": messages,
                 "stream": True,
-                "options": {"temperature": 0.7, "num_predict": 70},
+                "keep_alive": KEEP_ALIVE,
+                "options": {"temperature": 0.7, "num_predict": 90},
             },
             stream=True,
             timeout=60,
@@ -212,26 +252,21 @@ def stream_llm_and_speak(user_text: str):
             if not line:
                 continue
             data = json.loads(line.decode("utf-8"))
-            delta = data.get("message", {}).get("content", "")
-            if not delta:
-                continue
-            buffer += delta
+            buffer += data.get("message", {}).get("content", "")
             parts = sentence_split.split(buffer)
             if len(parts) > 1:
                 for sent in parts[:-1]:
-                    clean = sent.strip()
-                    if clean:
-                        full_reply.append(clean)
-                        speak_sentence(clean)
+                    if sent.strip():
+                        say(sent.strip())
                 buffer = parts[-1]
 
         if buffer.strip():
-            clean = buffer.strip()
-            full_reply.append(clean)
-            speak_sentence(clean)
+            say(buffer.strip())
     except Exception as e:
-        speak_sentence(f"J'ai eu un souci avec mon cerveau local : {e}")
+        sentences.put(f"J'ai eu un souci avec mon cerveau local : {e}")
     finally:
+        sentences.put(None)
+        speaker.join()
         oww_model.reset()
         clear_queue()
         listening_enabled.set()
@@ -240,6 +275,18 @@ def stream_llm_and_speak(user_text: str):
     if reply_text:
         history.append({"role": "user", "content": user_text})
         history.append({"role": "assistant", "content": reply_text})
+
+
+def warm_up_llm():
+    print("Chargement du modèle Ollama...")
+    try:
+        requests.post(
+            OLLAMA_URL,
+            json={"model": OLLAMA_MODEL, "messages": [], "keep_alive": KEEP_ALIVE},
+            timeout=180,
+        ).raise_for_status()
+    except Exception as e:
+        print(f"[ATTENTION] Ollama injoignable : {e}")
 
 
 def run_dialogue_loop(opening_line: str | None = None):
@@ -251,14 +298,20 @@ def run_dialogue_loop(opening_line: str | None = None):
     clear_queue()
     listening_enabled.set()
 
-    for _ in range(FOLLOWUP_TURNS):
-        if stop_event.is_set():
+    last_activity = time.monotonic()
+    while not stop_event.is_set():
+        remaining = IDLE_TIMEOUT - (time.monotonic() - last_activity)
+        if remaining <= 0:
             break
-        audio = record_until_silence()
+        audio = record_until_silence(remaining)
+        if audio.size == 0:
+            continue
+        t0 = time.monotonic()
         user_text = transcribe(audio)
-        print(f"   [Toi]  : {user_text or '(silence)'}")
+        print(f"   [debug] transcription en {time.monotonic() - t0:.1f}s")
         if not user_text:
-            break
+            continue  # bruit non compris : on reste à l'écoute
+        print(f"   [Toi]  : {user_text}")
         if any(w in user_text.lower() for w in ("au revoir", "c'est tout", "bonne nuit", "stop")):
             listening_enabled.clear()
             speak_sentence("D'accord Ange, je reste dans le coin.")
@@ -266,6 +319,10 @@ def run_dialogue_loop(opening_line: str | None = None):
             listening_enabled.set()
             break
         stream_llm_and_speak(user_text)
+        last_activity = time.monotonic()
+
+    oww_model.reset()
+    print("   [En veille : dis 'hey Jarvis' ou tape 'porte']")
 
 
 def console_triggers():
@@ -288,6 +345,7 @@ def audio_callback(indata, frames, time_info, status):
 
 
 def main():
+    warm_up_llm()
     threading.Thread(target=console_triggers, daemon=True).start()
     print("\nTiti conversationnel prêt.")
     print("- Dis 'hey_jarvis' pour parler")
