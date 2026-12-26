@@ -67,6 +67,12 @@ SYSTEM_PROMPT += (
     "(portes, lumières) que si on te le demande."
 )
 
+SYSTEM_PROMPT += (
+    " Ne répète jamais une phrase que tu as déjà dite et ne recopie pas celle d'Ange. "
+    "Si Ange demande 'et la tienne ?', parle de ta journée à toi, à veiller sur "
+    "l'appartement, puis rebondis avec une question nouvelle et précise."
+)
+
 print("1/3 Chargement openWakeWord...")
 oww_model = WakeWordModel(wakeword_models=[WAKE_WORD_MODEL], inference_framework="onnx")
 
@@ -272,6 +278,7 @@ def stream_llm_and_speak(user_text: str):
                 "model": OLLAMA_MODEL,
                 "messages": messages,
                 "stream": True,
+                "think": False,
                 "keep_alive": KEEP_ALIVE,
                 "options": {"temperature": 0.7, "num_predict": 90},
             },
@@ -340,6 +347,7 @@ def run_dialogue_loop(opening_line: str | None = None):
     listening_enabled.clear()
     if opening_line:
         speak_sentence(opening_line)
+        history.append({"role": "assistant", "content": opening_line})
     else:
         play_beep()
     clear_queue()
