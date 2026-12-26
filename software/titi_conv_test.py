@@ -66,6 +66,7 @@ audio_q: queue.Queue[np.ndarray] = queue.Queue()
 listening_enabled = threading.Event()
 listening_enabled.set()
 stop_event = threading.Event()
+event_q: queue.Queue[str] = queue.Queue()  # événements console, traités par le thread principal
 history: list[dict] = []
 
 HALLUCINATIONS = (
@@ -116,11 +117,14 @@ def speak_sentence(text: str):
 def record_until_silence() -> np.ndarray:
     print("   [Je t'écoute...]")
     chunks, speech_chunks = [], 0
+    max_rms = 0.0
     started_speaking = False
     silence_start = None
     t_start = time.monotonic()
 
+    time.sleep(0.3)  # laisse mourir la fin de la voix de Titi (latence Bluetooth)
     clear_queue()
+    t_start = time.monotonic()
     while not stop_event.is_set() and (time.monotonic() - t_start < MAX_LISTEN_SECONDS):
         try:
             chunk_i16 = audio_q.get(timeout=0.25)
@@ -130,17 +134,21 @@ def record_until_silence() -> np.ndarray:
         chunks.append(chunk_f32)
         rms = float(np.sqrt(np.mean(chunk_f32 ** 2)))
 
+        max_rms = max(max_rms, rms)
+
         if rms >= SPEECH_RMS_THRESHOLD:
             started_speaking = True
             speech_chunks += 1
             silence_start = None
-        elif started_speaking:
+        elif speech_chunks >= 4:  # un simple clic ne doit pas couper l'écoute
             if silence_start is None:
                 silence_start = time.monotonic()
             elif time.monotonic() - silence_start >= SILENCE_DURATION:
                 break
 
-    if speech_chunks < 1 or not chunks:
+    print(f"   [debug] durée={len(chunks) * BLOCK_SIZE / SAMPLE_RATE:.1f}s "
+          f"blocs_parole={speech_chunks} rms_max={max_rms:.4f}")
+    if speech_chunks < 4:
         return np.array([], dtype=np.float32)
     return np.concatenate(chunks)
 
@@ -148,6 +156,9 @@ def record_until_silence() -> np.ndarray:
 def transcribe(audio: np.ndarray) -> str:
     if audio.size < SAMPLE_RATE * 0.45:
         return ""
+    peak = float(np.max(np.abs(audio)))
+    if peak > 0:
+        audio = audio * (0.7 / peak)  # micro faible : on normalise le volume
     segments, _ = whisper_model.transcribe(
         audio,
         language="fr",
@@ -158,6 +169,7 @@ def transcribe(audio: np.ndarray) -> str:
     )
     texts = []
     for s in segments:
+        print(f"   [debug] whisper={s.text!r} no_speech={s.no_speech_prob:.2f}")
         if s.no_speech_prob > 0.6:
             continue
         t = s.text.strip()
@@ -263,8 +275,7 @@ def console_triggers():
         except (EOFError, OSError):
             return
         if cmd in ("porte", "entree", "arrivee"):
-            print("\n>>> Événement : porte ouverte / présence détectée")
-            run_dialogue_loop("Salut Ange, ta journée a été ?")
+            event_q.put("porte")
         elif cmd == "reset":
             history.clear()
             print("[Mémoire de conversation effacée]")
@@ -292,6 +303,11 @@ def main():
             callback=audio_callback,
         ):
             while not stop_event.is_set():
+                if not event_q.empty():
+                    event_q.get()
+                    print("\n>>> Événement : porte ouverte / présence détectée")
+                    run_dialogue_loop("Salut Ange, ta journée a été ?")
+                    continue
                 if not listening_enabled.is_set():
                     time.sleep(0.05)
                     continue
