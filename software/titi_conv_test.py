@@ -20,6 +20,8 @@ try:
 except ImportError:
     from piper_tts import PiperVoice
 
+from voix import est_le_proprietaire
+
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 1280
 INPUT_DEVICE = int(os.environ["TITI_MIC"]) if os.environ.get("TITI_MIC") else None  # index du micro
@@ -34,7 +36,7 @@ PIPER_VOICE_PATH = Path(__file__).parent / "voices" / "fr_FR-siwis-medium.onnx"
 
 MAX_LISTEN_SECONDS = 12.0  # durée max d'une phrase, comptée à partir du début de la parole
 SILENCE_DURATION = 0.7     # silence qui marque la fin de ta phrase (remonte si Titi te coupe)
-SPEECH_RMS_THRESHOLD = 0.005
+SPEECH_RMS_THRESHOLD = 0.0035
 IDLE_TIMEOUT = 30.0        # secondes sans parole avant de repasser en veille
 KEEP_ALIVE = "30m"         # garde le modèle Ollama en mémoire
 
@@ -55,6 +57,14 @@ SYSTEM_PROMPT = (
     "Tu parles directement à Ange : tutoie Ange, jamais de troisième personne. "
     "Tu n'as accès ni aux actualités, ni à la météo, ni à internet : "
     "si on te le demande, dis-le simplement."
+)
+
+SYSTEM_PROMPT += (
+    " Ce que tu reçois vient d'une reconnaissance vocale qui fait des erreurs : "
+    "devine la phrase la plus probable d'après la conversation et réponds à celle-là, "
+    "sans commenter les mots bizarres. Si tu ne peux vraiment pas deviner, demande "
+    "de répéter. Parle un français correct et simple. Ne parle de la maison "
+    "(portes, lumières) que si on te le demande."
 )
 
 print("1/3 Chargement openWakeWord...")
@@ -196,6 +206,13 @@ def record_until_silence(wait_seconds: float) -> np.ndarray:
 
 
 def transcribe(audio: np.ndarray) -> str:
+    if audio.size and not est_le_proprietaire(audio):
+        print("   [voix inconnue : ignorée]")
+        return ""
+    return transcribe_whisper(audio)
+
+
+def transcribe_whisper(audio: np.ndarray) -> str:
     if audio.size < SAMPLE_RATE * 0.45:
         return ""
     peak = float(np.max(np.abs(audio)))
@@ -204,7 +221,8 @@ def transcribe(audio: np.ndarray) -> str:
     segments, _ = whisper_model.transcribe(
         audio,
         language="fr",
-        beam_size=1,
+        beam_size=5,
+        initial_prompt=history[-1]["content"] if history else "Salut Ange, ta journée a été ?",
         vad_filter=True,
         condition_on_previous_text=False,
         no_speech_threshold=0.6,
