@@ -100,7 +100,18 @@ def play_beep(freq: float = 740.0, duration: float = 0.09):
     sd.wait()
 
 
+from supertonic import TTS
+
+supertonic = TTS(auto_download=True)
+supertonic_style = supertonic.get_voice_style(voice_name=os.environ.get("TITI_VOICE", "F4"))
+
+
 def synthesize(text: str):
+    wav, _ = supertonic.synthesize(text, voice_style=supertonic_style, lang="fr")
+    return np.asarray(wav, dtype=np.float32).squeeze(), supertonic.sample_rate
+
+
+def synthesize_piper(text: str):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         piper_voice.synthesize_wav(text, wf)
@@ -116,8 +127,6 @@ def speak_sentence(text: str):
     if not text:
         return
     print(f"[Titi] : {text}")
-    if piper_voice is None:
-        return
     try:
         audio, sr = synthesize(text)
         sd.play(audio, sr)
