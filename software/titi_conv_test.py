@@ -104,9 +104,16 @@ def speak_sentence(text: str):
             os.remove(wav_path)
 
 
+HALLUCINATIONS = (
+    "amara.org",
+    "sous-titres",
+    "merci d'avoir regardé",
+    "sous-titrage",
+)
+
 def record_until_silence() -> np.ndarray:
     print("   [Je t'écoute...]")
-    chunks: list[np.ndarray] = []
+    chunks, speech_chunks = [], 0
     started_speaking = False
     silence_start = None
     t_start = time.monotonic()
@@ -123,6 +130,7 @@ def record_until_silence() -> np.ndarray:
 
         if rms >= SPEECH_RMS_THRESHOLD:
             started_speaking = True
+            speech_chunks += 1
             silence_start = None
         elif started_speaking:
             if silence_start is None:
@@ -130,22 +138,29 @@ def record_until_silence() -> np.ndarray:
             elif time.monotonic() - silence_start >= SILENCE_DURATION:
                 break
 
-    if not chunks:
+    if speech_chunks < 3 or not chunks:
         return np.array([], dtype=np.float32)
     return np.concatenate(chunks)
 
-
 def transcribe(audio: np.ndarray) -> str:
-    if audio.size < SAMPLE_RATE * 0.35:
+    if audio.size < SAMPLE_RATE * 0.45:
         return ""
     segments, _ = whisper_model.transcribe(
         audio,
         language="fr",
         beam_size=3,
         vad_filter=True,
-        initial_prompt="Conversation naturelle en français avec Titi, domotique, lumière, heure, journée.",
+        condition_on_previous_text=False,
+        no_speech_threshold=0.6,
     )
-    return " ".join(s.text.strip() for s in segments).strip()
+    texts = []
+    for s in segments:
+        if s.no_speech_prob > 0.6:
+            continue
+        t = s.text.strip()
+        if t and not any(h in t.lower() for h in HALLUCINATIONS):
+            texts.append(t)
+    return " ".join(texts).strip()
 
 
 def stream_llm_and_speak(user_text: str):
